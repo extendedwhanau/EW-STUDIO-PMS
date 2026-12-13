@@ -97,7 +97,12 @@ function doPost(e) {
       JSON.stringify({ kind: kind, summary: record.summary || '', payload: record.payload || {} })
     );
     if (kind === 'calendar_milestone') {
-      const result = handleCalendarMilestone_(record);
+      const cal = handleCalendarMilestone_(record);
+      const chat = sendChatNotes_(record);
+      const result = Object.assign({}, cal, {
+        chat: chat,
+        via: 'calendar+chat',
+      });
       Logger.log(JSON.stringify(result));
       PropertiesService.getScriptProperties().setProperty('LAST_DOPOST', JSON.stringify(result));
       return jsonOut(result);
@@ -121,38 +126,17 @@ function doPost(e) {
       return jsonOut(skipCal);
     }
 
-    const summary = String(record.summary || '').trim();
-    const recipients = parseRecipients(record.recipients);
-    if (!summary || recipients.length === 0) {
-      const skip = {
-        ok: false,
-        error: 'no recipients',
-        summary: summary,
-        rawRecipients: record.recipients,
-        linked: Object.keys(parseJsonMap_(PropertiesService.getScriptProperties().getProperty('CHAT_USER_SPACES'))),
-      };
-      Logger.log(JSON.stringify(skip));
-      PropertiesService.getScriptProperties().setProperty('LAST_DOPOST', JSON.stringify(skip));
-      return jsonOut(skip);
-    }
-
-    const sent = [];
-    const failed = [];
-    recipients.forEach(function (email) {
-      try {
-        sendDirectMessage(email, summary);
-        sent.push(email);
-      } catch (err) {
-        failed.push({ email: email, error: String(err && err.message ? err.message : err) });
-      }
-    });
-
+    const chat = sendChatNotes_(record);
     const result = {
-      ok: failed.length === 0 && sent.length > 0,
+      ok: chat.ok,
       via: 'chat',
       kind: kind || 'chat',
-      sent: sent,
-      failed: failed,
+      sent: chat.sent,
+      failed: chat.failed,
+      error: chat.error,
+      summary: chat.summary,
+      rawRecipients: chat.rawRecipients,
+      linked: chat.linked,
     };
     Logger.log(JSON.stringify(result));
     PropertiesService.getScriptProperties().setProperty('LAST_DOPOST', JSON.stringify(result));
@@ -166,7 +150,7 @@ function doPost(e) {
 }
 
 function doGet() {
-  return ContentService.createTextOutput('PMS webhook v7 calendar-upsert. Use POST from Supabase.');
+  return ContentService.createTextOutput('PMS webhook v8 chat-notes no-email. Use POST from Supabase.');
 }
 
 /** Run in editor after messaging Studio PMS with test — same path as Supabase webhook. */
@@ -356,8 +340,7 @@ function testCalendar() {
     'Studio PMS calendar test',
     tomorrow,
     {
-      description: 'You can delete this. PMS milestone invites will work after this permission.',
-      guests: email,
+      description: 'You can delete this. PMS milestones write to this calendar without email invites.',
       sendInvites: false,
     }
   );
@@ -370,6 +353,49 @@ function testDm() {
   const email = Session.getActiveUser().getEmail();
   if (!email) throw new Error('Could not read your email. Authorise the script and try again.');
   sendDirectMessage(email, 'PMS test: this message should appear from Studio PMS, not from you.');
+}
+
+function sendChatNotes_(record) {
+  const summary = String((record && record.summary) || '').trim();
+  const recipients = parseRecipients(record && record.recipients);
+  if (!summary || recipients.length === 0) {
+    return {
+      ok: false,
+      error: 'no recipients',
+      summary: summary,
+      rawRecipients: record && record.recipients,
+      linked: Object.keys(parseJsonMap_(PropertiesService.getScriptProperties().getProperty('CHAT_USER_SPACES'))),
+      sent: [],
+      failed: [],
+    };
+  }
+
+  const sent = [];
+  const failed = [];
+  recipients.forEach(function (email) {
+    try {
+      sendDirectMessage(email, summary);
+      sent.push(email);
+    } catch (err) {
+      failed.push({ email: email, error: String(err && err.message ? err.message : err) });
+    }
+  });
+  return {
+    ok: failed.length === 0 && sent.length > 0,
+    sent: sent,
+    failed: failed,
+    summary: summary,
+  };
+}
+
+function stripEventGuests_(event) {
+  if (!event || typeof event.getGuestList !== 'function') return;
+  const guests = event.getGuestList(true) || [];
+  guests.forEach(function (g) {
+    const em = String(g.getEmail() || '').toLowerCase();
+    if (!em) return;
+    try { event.removeGuest(em); } catch (err) { /* ignore */ }
+  });
 }
 
 function parseRecipients(raw) {
@@ -652,7 +678,6 @@ function handleCalendarMilestone_(record) {
   const ids = parseJsonMap_(props.getProperty('CALENDAR_EVENT_IDS'));
   const key = markerId;
   let existingId = ids[key];
-  const guestList = recipients.join(',');
   const description = pmsEventDescription_(markerId, client);
 
   try {
@@ -674,7 +699,7 @@ function handleCalendarMilestone_(record) {
       event.setAllDayDate(start);
       event.setDescription(description);
       clearEventReminders_(event);
-      syncGuests_(event, recipients);
+      stripEventGuests_(event);
       props.setProperty('CALENDAR_EVENT_IDS', JSON.stringify(ids));
       return {
         ok: true,
@@ -693,8 +718,7 @@ function handleCalendarMilestone_(record) {
 
     const created = cal.createAllDayEvent(title, start, {
       description: description,
-      guests: guestList,
-      sendInvites: true,
+      sendInvites: false,
     });
     clearEventReminders_(created);
     const newId = created.getId();
@@ -713,7 +737,7 @@ function handleCalendarMilestone_(record) {
       ok: false,
       kind: 'calendar_milestone',
       error: String(err && err.message ? err.message : err),
-      hint: 'Web app must Execute as Me. Calendar invites go to each designer as guests (no domain-wide delegation).',
+      hint: 'Web app must Execute as Me. Milestones write to the PMS calendar without emailing guests.',
     };
   }
 }

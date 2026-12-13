@@ -6,7 +6,7 @@ DMs for:
 2. **Timeline dates changed** — not while **Potential** / **Scheduled**  
 3. **Job Complete** — always `kaye@extendedwhanau.com`  
 
-Check-in milestones also create/update all-day events on each assignee’s **primary Google Calendar** (Client — Project — Milestone).
+Check-in milestones create/update all-day events on the **PMS calendar** (no email invites). Chat DMs carry the note of the change instead.
 
 **Already done if the bot replied in Chat:** Cloud Chat API, Apps Script `onMessage`, Head deployment ID.
 
@@ -130,15 +130,13 @@ If nobody is DMed: Table Editor → `studio_notify_events`. A new row should app
 
 **No domain-wide delegation needed.**
 
-When a check-in milestone is added/updated, the Web app (Execute as **Me**) creates an all-day event on **your** Google Calendar and **invites** each assignee. It shows on their calendars as a meeting invite.
+When a check-in milestone is added/updated, the Web app (Execute as **Me**) creates an all-day event on **your** Google Calendar **without guests or email invites**. Assignees get a **Chat DM** with the change instead.
 
 1. Paste latest `Code.gs` + `appsscript.json` → Save  
 2. **Web app → New version → Deploy** (Execute as Me, Anyone)  
 3. First calendar run: allow Calendar permission if Google asks  
 
 Event title: `Client — Project — Milestone name`.
-
-If invites never appear: confirm Team Google emails, and that the person who owns the Apps Script Web app can create calendar events.
 
 ---
 

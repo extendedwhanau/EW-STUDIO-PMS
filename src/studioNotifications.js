@@ -165,6 +165,17 @@ function completedSummary(project) {
   return lines.join('\n');
 }
 
+function checkinChatSummary(project, item, action) {
+  const title = String(item?.title || '').trim() || 'Check-in';
+  const date = formatShortDate(item?.date || item?.startDate);
+  const verb = action === 'create' || action === 'upsert' ? 'CHECK-IN' : 'CHECK-IN UPDATE';
+  const lines = [
+    `${verb}: ${jobShortLabel(project)}`,
+    date && date !== '—' ? `${title} — ${date}` : title,
+  ];
+  return lines.join('\n');
+}
+
 /** Calendar event title, e.g. Packaging Suite: Client review */
 function calendarEventTitle(project, milestoneTitle) {
   const projectName = String(project?.name || '').trim() || 'Untitled';
@@ -268,8 +279,8 @@ export function buildCalendarResetEvent({ actorEmail }) {
  * 2. Timeline dates changed — not while Potential / Scheduled
  * 3. Job marked Complete — always Kaye
  *
- * Calendar (via same webhook queue):
- * New / updated check-in milestones → each assignee’s Google Calendar
+ * Calendar (via same webhook queue, no email invites):
+ * New / updated check-in milestones → owner calendar + Chat note
  * Dated to-dos → that designer’s Google Tasks (domain-wide delegation)
  */
 export function buildNotifyEvents({
@@ -317,7 +328,7 @@ export function buildNotifyEvents({
     push(
       project,
       'calendar_milestone',
-      eventTitle,
+      checkinChatSummary(project, item, action),
       recipients,
       {
         action,
