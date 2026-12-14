@@ -41,6 +41,18 @@ async function postAppsScript(target, body, secret) {
   return res;
 }
 
+/** Top-level ok only. A nested chat failure must not fail a calendar write. */
+function webhookBodyOk(status, text) {
+  if (status < 200 || status >= 300) return false;
+  try {
+    const parsed = JSON.parse(text);
+    if (parsed && typeof parsed.ok === 'boolean') return parsed.ok;
+  } catch (err) { /* non-JSON body */ }
+  return String(text || '').indexOf('"ok":false') === -1;
+}
+
+exports.webhookBodyOk = webhookBodyOk;
+
 exports.handler = async (event) => {
   if (event.httpMethod !== 'POST') {
     return { statusCode: 405, body: 'POST only' };
@@ -57,7 +69,7 @@ exports.handler = async (event) => {
   try {
     const res = await postAppsScript(target, body, secret);
     const text = await res.text();
-    const ok = res.status >= 200 && res.status < 300 && text.indexOf('"ok":false') === -1;
+    const ok = webhookBodyOk(res.status, text);
     return {
       statusCode: ok ? 200 : 502,
       body: text.slice(0, 2000) || ('HTTP ' + res.status),

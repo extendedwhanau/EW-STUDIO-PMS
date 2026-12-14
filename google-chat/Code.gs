@@ -100,9 +100,11 @@ function doPost(e) {
       const cal = handleCalendarMilestone_(record);
       const chat = sendChatNotes_(record);
       const result = Object.assign({}, cal, {
-        chat: chat,
         via: 'calendar+chat',
+        chatSent: chat.sent || [],
+        chatFailed: chat.failed || [],
       });
+      if (!chat.ok && chat.error) result.chatError = chat.error;
       Logger.log(JSON.stringify(result));
       PropertiesService.getScriptProperties().setProperty('LAST_DOPOST', JSON.stringify(result));
       return jsonOut(result);
@@ -150,7 +152,7 @@ function doPost(e) {
 }
 
 function doGet() {
-  return ContentService.createTextOutput('PMS webhook v8 chat-notes no-email. Use POST from Supabase.');
+  return ContentService.createTextOutput('PMS webhook v9 relink moved chat. Use POST from Supabase.');
 }
 
 /** Run in editor after messaging Studio PMS with test — same path as Supabase webhook. */
@@ -215,23 +217,61 @@ function linkMyChat() {
   const email = Session.getActiveUser().getEmail();
   if (!email) throw new Error('Could not read your email.');
   const token = getChatBotToken_();
-  const listed = chatApi_(
-    'get',
-    'https://chat.googleapis.com/v1/spaces?filter=' + encodeURIComponent('spaceType = "DIRECT_MESSAGE"') + '&pageSize=100',
-    token
-  );
-  const dms = (listed.spaces || []).filter(function (s) { return s.singleUserBotDm; });
-  const picked = pickBotDm_(dms);
-  if (!picked) {
+  forgetChatSpace_(email);
+  let spaceName = findDmSpaceForEmail_(email, token);
+  if (!spaceName) {
+    const listed = chatApi_(
+      'get',
+      'https://chat.googleapis.com/v1/spaces?filter=' + encodeURIComponent('spaceType = "DIRECT_MESSAGE"') + '&pageSize=100',
+      token
+    );
+    const dms = (listed.spaces || []).filter(function (s) { return s.singleUserBotDm; });
+    const picked = pickBotDm_(dms);
+    spaceName = picked && picked.name;
+  }
+  if (!spaceName) {
     throw new Error('Send test to Studio PMS in Chat first. No bot DMs found.');
   }
-  const props = PropertiesService.getScriptProperties();
-  const spaces = parseJsonMap_(props.getProperty('CHAT_USER_SPACES'));
-  spaces[String(email).toLowerCase()] = picked.name;
-  props.setProperty('CHAT_USER_SPACES', JSON.stringify(spaces));
-  chatApi_('post', 'https://chat.googleapis.com/v1/' + picked.name + '/messages', token, {
+  rememberSpaceForEmail_(email, spaceName);
+  chatApi_('post', 'https://chat.googleapis.com/v1/' + spaceName + '/messages', token, {
     text: 'You are linked. PMS job updates will appear here from Studio PMS.',
   });
+}
+
+/**
+ * Run once after the Studio PMS chat is moved or the bot is re-added.
+ * Drops saved space names and rebuilds them from the live DM list.
+ */
+function relinkMovedChats() {
+  const token = getChatBotToken_();
+  const props = PropertiesService.getScriptProperties();
+  const previous = parseJsonMap_(props.getProperty('CHAT_USER_SPACES'));
+  const users = parseJsonMap_(props.getProperty('CHAT_USER_IDS'));
+  props.setProperty('CHAT_USER_SPACES', JSON.stringify({}));
+  const emails = {};
+  Object.keys(previous).forEach(function (email) { emails[email] = true; });
+  Object.keys(users).forEach(function (email) { emails[email] = true; });
+  const linked = [];
+  const missing = [];
+  Object.keys(emails).forEach(function (email) {
+    const spaceName = findDmSpaceForEmail_(email, token);
+    if (!spaceName) {
+      missing.push(email);
+      return;
+    }
+    rememberSpaceForEmail_(email, spaceName);
+    linked.push(email + ' → ' + spaceName);
+  });
+  const result = {
+    ok: missing.length === 0 && linked.length > 0,
+    linked: linked,
+    missing: missing,
+    hint: missing.length
+      ? 'Each missing person opens Studio PMS in Chat and sends test, then run relinkMovedChats again.'
+      : 'Space names updated. Deploy the Web app → New version so the webhook uses them.',
+  };
+  Logger.log(JSON.stringify(result));
+  throw new Error(JSON.stringify(result));
 }
 
 /** Run in editor — lists emails that have messaged the bot (can receive DMs). */
@@ -415,11 +455,30 @@ function parseRecipients(raw) {
 
 function sendDirectMessage(email, text) {
   const token = getChatBotToken_();
-  const spaceName = spaceNameForEmail_(email, token);
+  let spaceName = spaceNameForEmail_(email, token);
   if (!spaceName) {
     throw new Error('No Chat DM for ' + email + '. They must open Studio PMS in Chat, send test, then try again.');
   }
-  chatApi_('post', 'https://chat.googleapis.com/v1/' + spaceName + '/messages', token, { text: text });
+  try {
+    chatApi_('post', 'https://chat.googleapis.com/v1/' + spaceName + '/messages', token, { text: text });
+  } catch (err) {
+    if (!isMissingChatSpace_(err)) throw err;
+    forgetChatSpace_(email);
+    spaceName = findDmSpaceForEmail_(email, token);
+    if (!spaceName) {
+      throw new Error('Chat for ' + email + ' was moved or removed. Open Studio PMS in Chat and send test.');
+    }
+    rememberSpaceForEmail_(email, spaceName);
+    chatApi_('post', 'https://chat.googleapis.com/v1/' + spaceName + '/messages', token, { text: text });
+  }
+}
+
+function isMissingChatSpace_(err) {
+  const msg = String(err && err.message ? err.message : err).toLowerCase();
+  return msg.indexOf('not found') >= 0
+    || msg.indexOf('404') >= 0
+    || msg.indexOf('no longer exists') >= 0
+    || msg.indexOf('has been deleted') >= 0;
 }
 
 function rememberChatUser_(event) {
@@ -438,35 +497,73 @@ function rememberChatUser_(event) {
 
 function spaceNameForEmail_(email, token) {
   const key = String(email || '').trim().toLowerCase();
-  const props = PropertiesService.getScriptProperties();
-  const spaces = parseJsonMap_(props.getProperty('CHAT_USER_SPACES'));
+  const spaces = parseJsonMap_(PropertiesService.getScriptProperties().getProperty('CHAT_USER_SPACES'));
   if (spaces[key]) return spaces[key];
-  const users = parseJsonMap_(props.getProperty('CHAT_USER_IDS'));
+  const found = findDmSpaceForEmail_(key, token);
+  if (found) rememberSpaceForEmail_(key, found);
+  return found;
+}
+
+function findDmSpaceForEmail_(email, token) {
+  const key = String(email || '').trim().toLowerCase();
+  if (!key) return '';
+  const users = parseJsonMap_(PropertiesService.getScriptProperties().getProperty('CHAT_USER_IDS'));
   if (users[key]) {
-    const dm = chatApi_(
-      'get',
-      'https://chat.googleapis.com/v1/spaces:findDirectMessage?name=' + encodeURIComponent(users[key]),
-      token
-    );
-    if (dm && dm.name) {
-      spaces[key] = dm.name;
-      props.setProperty('CHAT_USER_SPACES', JSON.stringify(spaces));
-      return dm.name;
-    }
+    try {
+      const dm = chatApi_(
+        'get',
+        'https://chat.googleapis.com/v1/spaces:findDirectMessage?name=' + encodeURIComponent(users[key]),
+        token
+      );
+      if (dm && dm.name) return dm.name;
+    } catch (err) { /* user id is stale; match the live DM list instead */ }
   }
   const listed = chatApi_(
     'get',
     'https://chat.googleapis.com/v1/spaces?filter=' + encodeURIComponent('spaceType = "DIRECT_MESSAGE"') + '&pageSize=100',
     token
   );
-  const dms = (listed.spaces || []).filter(function (s) { return s.singleUserBotDm; });
-  const picked = pickBotDm_(dms);
-  if (picked && picked.name) {
-    spaces[key] = picked.name;
-    props.setProperty('CHAT_USER_SPACES', JSON.stringify(spaces));
-    return picked.name;
+  const dms = (listed.spaces || []).filter(function (s) { return s.singleUserBotDm && s.name; });
+  for (let i = 0; i < dms.length; i += 1) {
+    if (dmMemberEmail_(dms[i].name, token) === key) return dms[i].name;
   }
   return '';
+}
+
+function dmMemberEmail_(spaceName, token) {
+  let listed;
+  try {
+    listed = chatApi_('get', 'https://chat.googleapis.com/v1/' + spaceName + '/members?pageSize=20', token);
+  } catch (err) {
+    return '';
+  }
+  const members = listed.memberships || [];
+  for (let i = 0; i < members.length; i += 1) {
+    const member = members[i].member || {};
+    if (String(member.type || '').toUpperCase() === 'BOT') continue;
+    const email = String(member.email || '').trim().toLowerCase();
+    if (email) return email;
+  }
+  return '';
+}
+
+function forgetChatSpace_(email) {
+  const key = String(email || '').trim().toLowerCase();
+  if (!key) return;
+  const props = PropertiesService.getScriptProperties();
+  const spaces = parseJsonMap_(props.getProperty('CHAT_USER_SPACES'));
+  if (!spaces[key]) return;
+  delete spaces[key];
+  props.setProperty('CHAT_USER_SPACES', JSON.stringify(spaces));
+}
+
+function rememberSpaceForEmail_(email, spaceName) {
+  const key = String(email || '').trim().toLowerCase();
+  if (!key || !spaceName) return;
+  const props = PropertiesService.getScriptProperties();
+  const spaces = parseJsonMap_(props.getProperty('CHAT_USER_SPACES'));
+  spaces[key] = spaceName;
+  props.setProperty('CHAT_USER_SPACES', JSON.stringify(spaces));
 }
 
 function parseJsonMap_(raw) {

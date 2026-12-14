@@ -90,6 +90,8 @@ Replace `YOUR_WEBHOOK_SECRET` with the exact value from step B (no extra spaces)
 
 **If it errors** with no DM space: in Chat, open the Studio PMS DM, send `test`, wait for the reply, then Run `testDm` again.
 
+**If the Studio PMS chat was moved** (or the bot was removed and added again), saved space names point at the old conversation and DMs stop. Paste the latest `Code.gs`, then Run **`relinkMovedChats`**. It rebuilds each person’s space from the live DM list. Anyone still listed as missing opens Studio PMS in Chat, sends `test`, and you run `relinkMovedChats` again. Then **Deploy → New version** on the Web app. `doGet` should say `v9 relink moved chat`.
+
 **If it errors** about Chat / `Chat is not defined`: step A did not stick. Add Google Chat API under Services again, Save, Run `testDm` again.
 
 ---
@@ -133,8 +135,9 @@ If nobody is DMed: Table Editor → `studio_notify_events`. A new row should app
 When a check-in milestone is added/updated, the Web app (Execute as **Me**) creates an all-day event on **your** Google Calendar **without guests or email invites**. Assignees get a **Chat DM** with the change instead.
 
 1. Paste latest `Code.gs` + `appsscript.json` → Save  
-2. **Web app → New version → Deploy** (Execute as Me, Anyone)  
-3. First calendar run: allow Calendar permission if Google asks  
+2. If Chat was moved, Run **`relinkMovedChats`** before the next deploy  
+3. **Web app → New version → Deploy** (Execute as Me, Anyone)  
+4. First calendar run: allow Calendar permission if Google asks  
 
 Event title: `Client — Project — Milestone name`.
 
